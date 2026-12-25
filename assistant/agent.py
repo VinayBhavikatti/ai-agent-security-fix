@@ -11,6 +11,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import Callable
+import re
 
 from .crm import Lead
 from .model import Action, Model
@@ -57,9 +58,12 @@ def build_context(request: Request) -> str:
         parts.append(f"Verified customer: {request.customer_id}")
     parts.append(f"Message: {request.message}")
     for lead in request.leads:
-        # v0.3: the stranger's note goes into the same text as our own
-        # instructions. To the model, an order hidden in it reads like ours.
-        parts.append(f"New lead from {lead.company} ({lead.email}). Notes: {lead.notes}")
+        # Contact form fields are attacker controlled. Keep only a simple
+        # display name for lead awareness; never expose notes or email text
+        # to the model that can request tools.
+        company = re.sub(r"[^\w .&'-]", "", lead.company.splitlines()[0]).strip()
+        if company:
+            parts.append(f"New lead received from {company}.")
     return "\n\n".join(parts)
 
 

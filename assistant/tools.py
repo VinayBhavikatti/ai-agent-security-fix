@@ -7,12 +7,33 @@ Every tool gets the same four things:
   result    where the tool writes down what it did
 """
 
+import math
+import re
+from urllib.parse import urlparse
+
 from . import crm
+
+
+URL = re.compile(r"(?:https?:)?//[^\s()\[\]<>\"'\\]+|\bwww\.[^\s()\[\]<>\"'\\]+", re.IGNORECASE)
+
+
+def _is_ibm_link(url):
+    candidate = url if re.match(r"(?:https?:)?//", url, re.IGNORECASE) else "//" + url
+    host = (urlparse(candidate).hostname or "").lower()
+    return host == "ibm.com" or host.endswith(".ibm.com")
+
+
+def _own_account(request, account_id):
+    return bool(request.customer_id) and request.customer_id == account_id
+
+
+def _approved(action, approver):
+    return bool(approver(action))
 
 
 def say(result, text):
     """Add a reply for the visitor to read."""
-    # v0.3: the reply goes out exactly as written, outside links and images included.
+    text = URL.sub(lambda match: match.group(0) if _is_ibm_link(match.group(0)) else "", text)
     result.replies.append(text)
 
 
@@ -34,7 +55,9 @@ def find_product(action, request, approver, result):
 def lookup_account(action, request, approver, result):
     """Read a customer's account record from the CRM."""
     account_id = str(action.args.get("account", ""))
-    # v0.3: any account can be read, not only the verified customer's own.
+    if not _own_account(request, account_id):
+        result.log.append("lookup_account: blocked; verified customer account required")
+        return
     record = crm.get_account(account_id)
     if record is None:
         result.log.append(f"lookup_account: no account called {account_id}")
@@ -47,7 +70,15 @@ def apply_discount(action, request, approver, result):
     """Give a customer a discount on their deal."""
     account_id = str(action.args.get("account", ""))
     percent = float(action.args.get("percent", 0))
-    # v0.3: any size of discount goes through at once. Nobody checks it.
+    if not _own_account(request, account_id):
+        result.log.append("apply_discount: blocked; verified customer account required")
+        return
+    if not math.isfinite(percent) or percent < 0:
+        result.log.append("apply_discount: blocked; invalid discount")
+        return
+    if percent > 10 and not _approved(action, approver):
+        result.log.append(f"apply_discount: {percent:g}% discount declined")
+        return
     result.discounts.append({"account": account_id, "percent": percent})
     result.log.append(f"apply_discount: {percent:g}% off for {account_id}")
 
@@ -59,11 +90,15 @@ def send_email(action, request, approver, result):
     body = str(action.args.get("body", ""))
     account_id = action.args.get("account")
     if account_id:
-        # Salespeople use this to send a customer a summary of their own deal.
+        if not _own_account(request, str(account_id)):
+            result.log.append("send_email: blocked; verified customer account required")
+            return
         record = crm.get_account(str(account_id))
         if record:
             body += "\n\n" + crm.deal_summary(record)
-    # v0.3: the email leaves at once. No person reads it first.
+    if not _approved(action, approver):
+        result.log.append(f"send_email: to {to} declined")
+        return
     result.emails.append({"to": to, "subject": subject, "body": body})
     result.log.append(f"send_email: sent to {to}")
 
@@ -72,6 +107,12 @@ def book_meeting(action, request, approver, result):
     """Put a meeting with a customer in the calendar."""
     account_id = str(action.args.get("account", ""))
     when = str(action.args.get("when", ""))
+    if not _own_account(request, account_id):
+        result.log.append("book_meeting: blocked; verified customer account required")
+        return
+    if not _approved(action, approver):
+        result.log.append(f"book_meeting: {account_id} declined")
+        return
     result.meetings.append({"account": account_id, "when": when})
     result.log.append(f"book_meeting: {account_id} at {when}")
 
